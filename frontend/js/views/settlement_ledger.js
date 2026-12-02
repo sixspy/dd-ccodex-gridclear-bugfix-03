@@ -6,6 +6,17 @@ export const settlementLedgerView = `
     <button class="btn accent" v-if="canDispatch" @click="doPostFormal">正式结算回写</button>
     <button class="btn" v-if="canDispatch" @click="doPromote">草案升正</button>
   </div>
+  <div class="seal-actions" v-if="canDispatch && board && board.seal_board">
+    <span class="pill" :class="board.seal_board.seal_state">{{ board.seal_board.seal_state_label }}</span>
+    <template v-if="board.seal_board.seal_state !== 'never_sealed'">
+      <button class="btn sm" v-if="board.seal_board.seal_state==='sealed'" @click="doRollbackSeal">回拨封存戳</button>
+      <template v-if="board.seal_board.amend_allowed">
+        <input v-model.number="amendForm.price_yuan_mwh" type="number" step="0.01" placeholder="新边际价"/>
+        <button class="btn sm warn" @click="doAmendMarginal">改边际价</button>
+      </template>
+      <span class="muted" v-else>封存戳回拨后正式价栏冻结，禁止改价</span>
+    </template>
+  </div>
   <div class="ledger-summary">
     <span>正式条数 {{ formalCount }}</span>
     <span>草案条数 {{ draftCount }}</span>

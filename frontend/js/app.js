@@ -109,6 +109,7 @@ createApp({
       quantity_mwh: 40,
     });
     const imbForm = ref({ period_id: 0, assessed_mwh: 5, penalty_yuan: 1200 });
+    const amendForm = ref({ price_yuan_mwh: 0 });
 
     const canDispatch = computed(() => role.value === "dispatcher");
     const canTrade = computed(() => role.value === "trader" || role.value === "dispatcher");
@@ -116,11 +117,12 @@ createApp({
     const boardKpis = computed(() => {
       if (!board.value) return [];
       const snap = board.value.latest_snapshot;
+      const seal = board.value.seal_board || { seal_state_label: "无" };
       return [
         { label: "申报闸", value: board.value.gate_state === "closed" ? "已关闸" : "开放" },
         { label: "边际电价", value: snap ? snap.marginal_price : "—" },
         { label: "出清量 MWh", value: snap ? snap.total_cleared_mwh : "—" },
-        { label: "快照状态", value: snap ? snap.snapshot_status : "无" },
+        { label: "快照状态", value: seal.seal_state_label },
         { label: "正式结算", value: board.value.formal_settlement_mwh + " MWh" },
         { label: "阻塞锁", value: board.value.congestion_locked ? "已锁定" : "未锁定" },
       ];
@@ -300,6 +302,37 @@ createApp({
         flashErr(e);
       }
     }
+    async function doRollbackSeal() {
+      try {
+        const snap = board.value && board.value.latest_snapshot;
+        if (!snap || !board.value.seal_board || board.value.seal_board.seal_state !== "sealed")
+          throw new Error("当前无已封存快照可回拨");
+        await api.rollbackSeal(snap.id, {
+          expected_epoch: board.value.seal_board.seal_epoch,
+          reason: "看板回拨封存戳",
+        });
+        flashOk("封存戳已回拨，正式价栏冻结");
+        await refreshAll();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
+    async function doAmendMarginal() {
+      try {
+        const snap = board.value && board.value.latest_snapshot;
+        const seal = board.value && board.value.seal_board;
+        if (!snap || !seal || !seal.amend_allowed)
+          throw new Error("未封存或封存戳已回拨，禁止改边际价");
+        await api.amendMarginal(snap.id, {
+          price_yuan_mwh: amendForm.value.price_yuan_mwh,
+          expected_epoch: seal.seal_epoch,
+        });
+        flashOk("边际价已改，价栏与修订同事务");
+        await refreshAll();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
     async function doPostFormal() {
       try {
         await api.postFormal(selectedPeriod.value);
@@ -402,6 +435,7 @@ createApp({
       congestionRows,
       imbalanceRows,
       imbForm,
+      amendForm,
       marketDays,
       units,
       participantRows,
@@ -417,6 +451,8 @@ createApp({
       doFormalRun,
       doTrialRun,
       doSealLatest,
+      doRollbackSeal,
+      doAmendMarginal,
       doPostFormal,
       doPromote,
       submitBid,

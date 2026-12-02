@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_trader_or_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from db import connect, now_iso, seal_board_state, write_audit
 
 router = APIRouter(tags=["market"])
 
@@ -130,8 +130,11 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
         ).fetchone()
         if not per:
             raise HTTPException(404, "交割时段不存在")
-        snap = conn.execute(
-            """SELECT * FROM clearing_snapshots WHERE period_id=?
+        # 出清看板取最近一条正式链快照（sealed / 回拨 / 待封存）；
+        # 试算快照不进入看板封存态，避免把试算画成正式。回拨自成一态。
+        formal_snap = conn.execute(
+            """SELECT * FROM clearing_snapshots
+               WHERE period_id=? AND snapshot_status IN ('sealed','seal_rolled_back','pending_seal')
                ORDER BY id DESC LIMIT 1""",
             (period_id,),
         ).fetchone()
@@ -150,6 +153,7 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
         "period": dict(per),
         "gate_state": gate["state"] if gate else "open",
         "congestion_locked": bool(lock and lock["locked"]),
-        "latest_snapshot": dict(snap) if snap else None,
+        "latest_snapshot": dict(formal_snap) if formal_snap else None,
+        "seal_board": seal_board_state(formal_snap),
         "formal_settlement_mwh": formal_sum,
     }

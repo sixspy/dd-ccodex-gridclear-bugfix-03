@@ -13,6 +13,9 @@ export const clearingBoardView = `
   <div class="kpi-grid" v-if="board">
     <motion-card v-for="k in boardKpis" :key="k.label" :label="k.label" :value="k.value"/>
   </div>
+  <p class="flash err" v-if="board && board.seal_board && board.seal_board.seal_state==='seal_rolled_back'">
+    {{ board.seal_board.seal_state_label }}：正式价栏已冻结，禁止改边际价；须重新出清后再封存。
+  </p>
   <svg class="merit-svg" viewBox="0 0 480 200" v-if="meritPolyline">
     <polyline :points="meritPolyline" fill="none" stroke="#48f2b5" stroke-width="2"/>
   </svg>

@@ -141,6 +141,11 @@ CREATE TABLE IF NOT EXISTS clearing_snapshots(
   total_cleared_mwh REAL NOT NULL,
   detail_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  seal_epoch INTEGER NOT NULL DEFAULT 0,
+  price_revision INTEGER NOT NULL DEFAULT 0,
+  seal_rolled_back_at TEXT,
+  seal_rolled_back_by TEXT,
+  seal_rollback_reason TEXT,
   FOREIGN KEY(run_id) REFERENCES clearing_runs(id),
   FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
 );
@@ -388,12 +393,33 @@ def seed_gate_rows(conn: sqlite3.Connection) -> None:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate_snapshot_stamp_columns(conn)
         seed_users(conn)
         seed_market(conn)
         seed_participants_and_units(conn)
         seed_bids(conn)
         seed_gate_rows(conn)
         conn.commit()
+
+
+def _migrate_snapshot_stamp_columns(conn: sqlite3.Connection) -> None:
+    """旧库补列：封存戳纪元/价栏修订/回拨留痕。"""
+    existing = {
+        r["name"]
+        for r in conn.execute("PRAGMA table_info(clearing_snapshots)").fetchall()
+    }
+    additions = {
+        "seal_epoch": "INTEGER NOT NULL DEFAULT 0",
+        "price_revision": "INTEGER NOT NULL DEFAULT 0",
+        "seal_rolled_back_at": "TEXT",
+        "seal_rolled_back_by": "TEXT",
+        "seal_rollback_reason": "TEXT",
+    }
+    for column, decl in additions.items():
+        if column not in existing:
+            conn.execute(
+                f"ALTER TABLE clearing_snapshots ADD COLUMN {column} {decl}"
+            )
 
 
 def dashboard_stats(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -426,6 +452,16 @@ def latest_snapshot_for_period(conn: sqlite3.Connection, period_id: int) -> sqli
 
 
 def sealed_snapshot_for_period(conn: sqlite3.Connection, period_id: int) -> sqlite3.Row | None:
+    # 封存戳被回拨后，该时段正式口径冻结：最近一条正式链快照若为回拨，
+    # 不得回退到更早的已封存快照继续结算。
+    latest = conn.execute(
+        """SELECT * FROM clearing_snapshots
+           WHERE period_id=? AND snapshot_status IN ('sealed','seal_rolled_back')
+           ORDER BY id DESC LIMIT 1""",
+        (period_id,),
+    ).fetchone()
+    if latest and latest["snapshot_status"] == "seal_rolled_back":
+        return None
     return conn.execute(
         """SELECT * FROM clearing_snapshots WHERE period_id=? AND snapshot_status='sealed'
            ORDER BY id DESC LIMIT 1""",
@@ -433,12 +469,45 @@ def sealed_snapshot_for_period(conn: sqlite3.Connection, period_id: int) -> sqli
     ).fetchone()
 
 
+SEAL_STATE_LABELS = {
+    "sealed": "已封存",
+    "seal_rolled_back": "封存戳已回拨（价栏冻结）",
+    "pending_seal": "待封存",
+    "trial": "试算未封存",
+    "never_sealed": "未封存",
+}
+
+
+def seal_board_state(snap: sqlite3.Row | None) -> dict[str, Any]:
+    """出清看板封存态：回拨自成一态，禁与「未封存」混同。"""
+    if snap is None:
+        return {
+            "has_snapshot": False,
+            "seal_state": "never_sealed",
+            "seal_state_label": SEAL_STATE_LABELS["never_sealed"],
+            "amend_allowed": False,
+            "seal_epoch": 0,
+            "price_revision": 0,
+            "official_marginal_price": None,
+        }
+    state = snap["snapshot_status"]
+    return {
+        "has_snapshot": True,
+        "seal_state": state,
+        "seal_state_label": SEAL_STATE_LABELS.get(state, state),
+        "amend_allowed": state == "sealed",
+        "seal_epoch": int(snap["seal_epoch"] or 0),
+        "price_revision": int(snap["price_revision"] or 0),
+        "official_marginal_price": snap["marginal_price"],
+        "seal_rolled_back_at": snap["seal_rolled_back_at"],
+    }
+
+
 def gate_is_closed(conn: sqlite3.Connection, period_id: int) -> bool:
-    # BUGFIX-03 埋雷：闸态比较恒假（已关也当开）
     row = conn.execute(
         "SELECT state FROM gate_states WHERE period_id=?", (period_id,)
     ).fetchone()
-    return bool(row and row["state"] == "open" and False)
+    return bool(row and row["state"] == "closed")
 
 
 def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:

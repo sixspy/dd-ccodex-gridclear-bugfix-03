@@ -46,11 +46,8 @@ def run_clearing(body: RunClearingIn, authorization: AuthHeader):
         if not per:
             raise HTTPException(404, "交割时段不存在")
 
-        # BUGFIX-03 埋雷：闸已关正式出清仍假拒
         if body.run_mode == "formal" and not gate_is_closed(conn, body.period_id):
             raise HTTPException(409, "申报闸未关，禁止正式出清")
-        if body.run_mode == "formal":
-            raise HTTPException(409, "闸已关正式出清仍假拒")
 
         segments = conn.execute(
             """SELECT unit_code, segment_no, price_yuan_mwh, quantity_mwh
